@@ -182,8 +182,9 @@ export default function App() {
     useState<PublishedVehicleMetadata | null>(null);
   const [publicError, setPublicError] = useState<string | null>(null);
 
-  // Admin publish state
+  // Admin publish & public refresh state
   const [isPublishing, setIsPublishing] = useState(false);
+  const [isReloadingPublic, setIsReloadingPublic] = useState(false);
   const [publishNotice, setPublishNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null
   );
@@ -1055,27 +1056,120 @@ export default function App() {
     );
   };
 
-  const handleRefresh = async () => {
-    let activeToken = token;
-    if (!activeToken) {
-      activeToken = await handleGoogleLogin();
-      if (!activeToken) return;
+  const handleReloadPublicSnapshots = async () => {
+    setIsReloadingPublic(true);
+    setPublishNotice(null);
+    setSheetError(null);
+    try {
+      const [bundle, invBundle, vehBundle, fleetBundle, gwBundle] = await Promise.all([
+        loadPublishedReport().catch(() => null),
+        loadPublishedInventory().catch(() => null),
+        loadPublishedVehicles().catch(() => null),
+        loadPublishedFleet().catch(() => null),
+        loadPublishedGoodwill().catch(() => null),
+      ]);
+
+      if (bundle) {
+        setPublishedMeta(bundle.metadata);
+        setParsedIssues(bundle.parsedIssues);
+        setParsedItems(bundle.parsedItems);
+        setNotes(bundle.metadata.declarationNotes);
+      }
+      if (invBundle) {
+        setPublishedInventoryMeta(invBundle.metadata);
+        if (invBundle.parsedCurrentStock) setParsedCurrentStock(invBundle.parsedCurrentStock);
+        if (invBundle.parsedIssues) setInventoryIssues(invBundle.parsedIssues);
+      }
+      if (vehBundle) {
+        setPublishedVehicleMeta(vehBundle.metadata);
+        setPublishedVehicleJobCards(vehBundle.parsedOpenJobCards);
+      }
+      if (fleetBundle) {
+        setPublishedFleetMeta(fleetBundle.metadata);
+        if (fleetBundle.parsedFleet) setParsedFleet(fleetBundle.parsedFleet);
+      }
+      if (gwBundle) {
+        setPublishedGoodwillMeta(gwBundle.metadata);
+        if (gwBundle.parsedRevenue) setParsedRevenue(gwBundle.parsedRevenue);
+        if (gwBundle.modelGroups.length > 0) setStoredGoodwillGroups(gwBundle.modelGroups);
+      }
+
+      if (
+        bundle ||
+        invBundle?.parsedCurrentStock ||
+        invBundle?.parsedIssues ||
+        vehBundle?.parsedOpenJobCards ||
+        fleetBundle?.parsedFleet ||
+        gwBundle?.parsedRevenue
+      ) {
+        setDataSource('published');
+        setPublishNotice({
+          type: 'ok',
+          text: 'Latest published data refreshed.',
+        });
+      } else {
+        setPublishNotice({
+          type: 'err',
+          text: 'No published data found yet. Click Load Sheet to sync from Google Sheets.',
+        });
+      }
+    } catch {
+      setPublishNotice({
+        type: 'err',
+        text: 'Could not refresh published data right now. Please try again.',
+      });
+    } finally {
+      setIsReloadingPublic(false);
     }
-    const targetId = settings.spreadsheetId || publishedInventoryMeta?.spreadsheetId || '';
+  };
+
+  const handleRefresh = async () => {
+    if (!token) {
+      await handleGoogleLogin();
+      return;
+    }
+    let targetId = settings.spreadsheetId || publishedInventoryMeta?.spreadsheetId || '';
+    let targetInput = settings.spreadsheetInput || publishedInventoryMeta?.spreadsheetInput || '';
+    let targetIssueTab = settings.issueReportTab || publishedInventoryMeta?.issueReportTab || '';
+    let targetItemTab = settings.itemListTab || publishedInventoryMeta?.itemListTab || '';
+    let targetOpenJcTab = settings.openJobCardTab || publishedInventoryMeta?.openJobCardTab || '';
+    let targetAceTab = settings.aceMappingTab || publishedInventoryMeta?.aceMappingTab || '';
+    let targetStockTab = settings.currentStockTab || publishedInventoryMeta?.currentStockTab || '';
+
+    if (!targetId) {
+      try {
+        const latestInv = await loadPublishedInventory();
+        if (latestInv?.metadata.spreadsheetId) {
+          setPublishedInventoryMeta(latestInv.metadata);
+          targetId = latestInv.metadata.spreadsheetId;
+          targetInput = latestInv.metadata.spreadsheetInput || targetId;
+          targetIssueTab = targetIssueTab || latestInv.metadata.issueReportTab;
+          targetItemTab = targetItemTab || latestInv.metadata.itemListTab;
+          targetOpenJcTab = targetOpenJcTab || latestInv.metadata.openJobCardTab;
+          targetAceTab = targetAceTab || latestInv.metadata.aceMappingTab;
+          targetStockTab = targetStockTab || latestInv.metadata.currentStockTab;
+        }
+      } catch {
+        // ignore lookup failure cleanly
+      }
+    }
+
     if (!targetId) {
       setActiveTab('setup');
       return;
     }
+
     await fetchSheetData(
-      activeToken,
+      token,
       targetId,
-      settings.issueReportTab || publishedInventoryMeta?.issueReportTab || undefined,
-      settings.itemListTab || publishedInventoryMeta?.itemListTab || undefined,
-      settings.spreadsheetInput || publishedInventoryMeta?.spreadsheetInput || undefined,
-      settings.openJobCardTab || publishedInventoryMeta?.openJobCardTab || undefined,
-      settings.aceMappingTab || publishedInventoryMeta?.aceMappingTab || undefined,
-      settings.currentStockTab || publishedInventoryMeta?.currentStockTab || undefined,
+      targetIssueTab || undefined,
+      targetItemTab || undefined,
+      targetInput || undefined,
+      targetOpenJcTab || undefined,
+      targetAceTab || undefined,
+      targetStockTab || undefined,
       {
+        silentPermissionError: !isAdmin,
         persistAsDefaultForAdmin: isAdmin,
         preferredRevenueReportTab:
           settings.revenueReportTab || publishedGoodwillMeta?.revenueReportTab || undefined,
@@ -1513,19 +1607,20 @@ export default function App() {
           })}
         </nav>
 
-        {/* Zone 3: 1 Primary Action (Signed in: Refresh Data | Signed out: Sign in) */}
+        {/* Zone 3: 1 Primary Action (Signed in: Load Sheet | Signed out: Sign in) */}
         {user ? (
           <button
             type="button"
             onClick={() => void handleRefresh()}
-            disabled={isLoadingSheet}
+            disabled={isLoadingSheet || isLoggingIn}
+            title="Reload latest data from Google Sheet"
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#1e40af] rounded-lg hover:bg-[#1e3a8a] disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <RefreshCw
               className={`w-3.5 h-3.5 ${isLoadingSheet ? 'animate-spin' : ''}`}
               aria-hidden="true"
             />
-            {isLoadingSheet ? 'Syncing' : token ? 'Refresh Data' : 'Reconnect Sheet'}
+            {isLoadingSheet ? 'Loading...' : 'Load Sheet'}
           </button>
         ) : (
           <button
@@ -1592,20 +1687,19 @@ export default function App() {
           </div>
         )}
 
-        {/* Admin Publish & Share Bar (Scrap Count, Inventory & Vehicle Info) */}
-        {isAdmin &&
-          (hasSheetData ||
-            Boolean(parsedCurrentStock) ||
-            Boolean(activeVehicleJobCards) ||
-            Boolean(parsedRevenue)) &&
+        {/* Sheet Sync & Public Sharing Bar (available to all users across report tabs) */}
+        {(hasSheetData ||
+          Boolean(parsedCurrentStock) ||
+          Boolean(activeVehicleJobCards) ||
+          Boolean(parsedRevenue)) &&
           activeTab !== 'setup' &&
           activeTab !== 'users' && (
-          <section className="no-print bg-white border border-slate-200 rounded-xl px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <section className="no-print bg-white border border-slate-200 rounded-xl px-4 sm:px-5 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div className="text-xs text-slate-600 space-y-0.5">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                 <span className="inline-flex items-center gap-1.5 font-semibold text-slate-900">
                   <Globe className="w-3.5 h-3.5 text-[#1e40af]" aria-hidden="true" />
-                  Public Viewer Sharing
+                  {isAdmin ? 'Public Viewer Sharing' : 'Google Sheet Data'}
                 </span>
                 <span aria-hidden="true">·</span>
                 <span>
@@ -1615,56 +1709,96 @@ export default function App() {
                 </span>
               </div>
               <div className="text-slate-500 font-mono tabular-nums">
-                {activeTab === 'salesgoodwill'
+                {dataSource === 'sheet' && lastSyncedAt
+                  ? `Sheet loaded: ${lastSyncedAt.toLocaleDateString()} ${lastSyncedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                  : activeTab === 'salesgoodwill'
                   ? publishedGoodwillMeta?.updatedAt && publishedGoodwillMeta.rowCount > 0
                     ? `Sales GoodWill published: ${publishedGoodwillMeta.updatedAt.toLocaleDateString()} ${publishedGoodwillMeta.updatedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · v${publishedGoodwillMeta.syncVersion}`
-                    : 'Sales GoodWill not published yet — click Publish for Viewers so others can open without login'
+                    : 'Sales GoodWill not published yet'
                   : activeTab === 'vehicles'
                   ? publishedVehicleMeta?.updatedAt && publishedVehicleMeta.jobCardCount > 0
                     ? `Vehicle Info published: ${publishedVehicleMeta.updatedAt.toLocaleDateString()} ${publishedVehicleMeta.updatedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · v${publishedVehicleMeta.syncVersion}`
-                    : 'Vehicle Info not published yet — click Publish for Viewers so others can open without login'
+                    : 'Vehicle Info not published yet'
                   : activeTab === 'inventory'
                   ? publishedInventoryMeta?.updatedAt && publishedInventoryMeta.stockCount > 0
                     ? `Inventory published: ${publishedInventoryMeta.updatedAt.toLocaleDateString()} ${publishedInventoryMeta.updatedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · v${publishedInventoryMeta.syncVersion}`
-                    : 'Inventory not published yet — click Publish for Viewers so others can open without login'
+                    : 'Inventory not published yet'
                   : publishedMeta?.updatedAt
                   ? `Last published: ${publishedMeta.updatedAt.toLocaleDateString()} ${publishedMeta.updatedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · v${publishedMeta.syncVersion}`
-                  : 'Not published yet — click Publish for Viewers so others can open without login'}
+                  : 'Not published yet'}
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => void handleCopyShareLink()}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {copiedLink ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
-                    Link Copied
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                    Copy Share Link
-                  </>
-                )}
-              </button>
+              {!isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => void handleReloadPublicSnapshots()}
+                  disabled={isReloadingPublic || isLoadingSheet}
+                  title="Reload latest published data"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${isReloadingPublic ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                  {isReloadingPublic ? 'Refreshing...' : 'Refresh'}
+                </button>
+              )}
+
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => void handleCopyShareLink()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {copiedLink ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+                      Link Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                      Copy Share Link
+                    </>
+                  )}
+                </button>
+              )}
 
               <button
                 type="button"
-                onClick={() => void handlePublishForViewers()}
-                disabled={isPublishing}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#1e40af] rounded-lg hover:bg-[#1e3a8a] disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                onClick={() => void handleRefresh()}
+                disabled={isLoadingSheet || isLoggingIn}
+                title="Reload latest changes directly from Google Sheet"
+                className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  isAdmin
+                    ? 'text-slate-700 bg-white border border-slate-300 hover:bg-slate-50'
+                    : 'text-white bg-[#1e40af] hover:bg-[#1e3a8a]'
+                }`}
               >
-                {isPublishing ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                ) : (
-                  <UploadCloud className="w-3.5 h-3.5" aria-hidden="true" />
-                )}
-                {isPublishing ? 'Publishing...' : 'Publish for Viewers'}
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${isLoadingSheet ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                {isLoadingSheet ? 'Loading...' : 'Load Sheet'}
               </button>
+
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => void handlePublishForViewers()}
+                  disabled={isPublishing}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#1e40af] rounded-lg hover:bg-[#1e3a8a] disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {isPublishing ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <UploadCloud className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                  {isPublishing ? 'Publishing...' : 'Publish for Viewers'}
+                </button>
+              )}
             </div>
           </section>
         )}
