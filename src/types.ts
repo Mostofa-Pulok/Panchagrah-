@@ -7,7 +7,13 @@ export type CanonicalItemName =
 
 export type AceCategory = 'ACE' | 'Non ACE';
 
-export type GoodwillGroupKey = 'non_ace_above_1109' | 'non_ace_407_1109' | 'ace';
+export type GoodwillGroupKey =
+  | 'ace'
+  | 'tata_intra'
+  | 'xenon_207'
+  | 'non_ace_407_1109'
+  | 'non_ace_above_1109'
+  | 'bus';
 
 export type ServiceBucket = 'free' | 'chargeable';
 
@@ -180,6 +186,27 @@ export interface SheetMetadata {
   sheetNames: string[];
 }
 
+export type SheetSetupMode = 'auto' | 'manual';
+
+export type TabMatchMethod = 'name' | 'headers' | 'manual' | 'fallback' | 'missing';
+
+export type SheetTabRole =
+  | 'issueReportTab'
+  | 'itemListTab'
+  | 'openJobCardTab'
+  | 'aceMappingTab'
+  | 'currentStockTab'
+  | 'fleetCustomerTab'
+  | 'revenueReportTab';
+
+export interface DetectedTabMatch {
+  tabName: string;
+  method: TabMatchMethod;
+  reason: string;
+}
+
+export type AutoTabDetectionMap = Record<SheetTabRole, DetectedTabMatch>;
+
 export interface AppSettings {
   spreadsheetInput: string;
   spreadsheetId: string;
@@ -191,6 +218,7 @@ export interface AppSettings {
   currentStockTab: string;
   fleetCustomerTab?: string;
   revenueReportTab?: string;
+  setupMode?: SheetSetupMode;
   workshopName: string;
   multiplyOilByPackSize: boolean;
   startDate: string; // YYYY-MM-DD

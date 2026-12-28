@@ -24,10 +24,22 @@ export interface GoodwillGroupDefinition {
 
 export const GOODWILL_GROUPS: GoodwillGroupDefinition[] = [
   {
-    key: 'non_ace_above_1109',
-    sheetTabName: 'NON ACE Above 1109',
-    shortLabel: 'NON ACE, Above 1109',
-    reportTitle: 'SUMMARY OF GOODWILL BILLS FOR NML - SALES DIVISION(NON ACE, Above 1109)',
+    key: 'ace',
+    sheetTabName: 'ACE',
+    shortLabel: 'ACE',
+    reportTitle: 'SUMMARY OF GOODWILL BILLS FOR NML - SALES DIVISION ( ACE )',
+  },
+  {
+    key: 'tata_intra',
+    sheetTabName: 'TATA Intra',
+    shortLabel: 'TATA Intra',
+    reportTitle: 'SUMMARY OF GOODWILL BILLS FOR NML - SALES DIVISION (TATA Intra)',
+  },
+  {
+    key: 'xenon_207',
+    sheetTabName: '207 & XENON',
+    shortLabel: '207 & XENON',
+    reportTitle: 'SUMMARY OF GOODWILL BILLS FOR NML - SALES DIVISION (207 & XENON )',
   },
   {
     key: 'non_ace_407_1109',
@@ -36,10 +48,16 @@ export const GOODWILL_GROUPS: GoodwillGroupDefinition[] = [
     reportTitle: 'SUMMARY OF GOODWILL BILLS FOR NML - SALES DIVISION(NON ACE,407 TO 1109)',
   },
   {
-    key: 'ace',
-    sheetTabName: 'ACE',
-    shortLabel: 'ACE',
-    reportTitle: 'SUMMARY OF GOODWILL BILLS FOR NML - SALES DIVISION ( ACE )',
+    key: 'non_ace_above_1109',
+    sheetTabName: 'NON ACE Above 1109',
+    shortLabel: 'NON ACE, Above 1109',
+    reportTitle: 'SUMMARY OF GOODWILL BILLS FOR NML - SALES DIVISION(NON ACE, Above 1109)',
+  },
+  {
+    key: 'bus',
+    sheetTabName: 'BUS',
+    shortLabel: 'BUS',
+    reportTitle: 'SUMMARY OF GOODWILL BILLS FOR NML - SALES DIVISION(BUS)',
   },
 ];
 
@@ -194,6 +212,56 @@ export function normalizeJobNumber(raw: string | undefined): string {
   // Use last numeric token (e.g. JC-1297 -> 1297) and strip leading zeros while keeping "0"
   const picked = digits[digits.length - 1];
   return picked.replace(/^0+(?=\d)/, '');
+}
+
+/**
+ * When a job card was opened with a short chassis suffix (4+ chars, e.g. R20670, R12834, 27460)
+ * or an unregistered placeholder instead of a real registration plate, return the full chassis
+ * number from All Open JobCard Column J.
+ */
+export function resolveDisplayRegOrChassis(
+  vehRegNo: string | undefined,
+  chassisNo: string | undefined
+): string {
+  const reg = (vehRegNo ?? '').trim();
+  const chassis = (chassisNo ?? '').trim();
+
+  if (!reg) return chassis;
+  if (!chassis) return reg;
+
+  // Placeholder values when a vehicle has no registration plate yet
+  if (/^(?:un\s*reg(?:istered)?|on\s*test|new|n\/?a|a\/?f|nil|none|-+|\.+)$/i.test(reg)) {
+    return chassis;
+  }
+
+  const compactReg = reg.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+  const compactChassis = chassis.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+
+  // Exact suffix match (e.g., MAT445012S5R20670 ends with R20670 or 20670 or 0670)
+  if (
+    compactReg.length >= 4 &&
+    compactChassis.length > compactReg.length &&
+    compactChassis.endsWith(compactReg)
+  ) {
+    return chassis;
+  }
+
+  // Partial chassis substring without standard district/plate formatting
+  const looksLikePlate =
+    /metro|dhaka|dinaj|jash|jsr|rang|panch|thak|bog|raj|khul|syl|chatt|ctg|cum|mym/i.test(reg) ||
+    /^[a-z]{2,3}\s*-\s*[a-z]{1,3}\s*-\s*\d{2}/i.test(reg);
+
+  if (
+    !looksLikePlate &&
+    compactReg.length >= 4 &&
+    compactReg.length <= 12 &&
+    compactChassis.length > compactReg.length &&
+    compactChassis.includes(compactReg)
+  ) {
+    return chassis;
+  }
+
+  return reg;
 }
 
 export function formatGoodwillDate(isoOrRaw: string | undefined | null): string {
@@ -601,9 +669,12 @@ export function buildGoodwillReport(params: {
   }
 
   const groupBuckets: Record<GoodwillGroupKey, GoodwillBillRow[]> = {
-    non_ace_above_1109: [],
-    non_ace_407_1109: [],
     ace: [],
+    tata_intra: [],
+    xenon_207: [],
+    non_ace_407_1109: [],
+    non_ace_above_1109: [],
+    bus: [],
   };
   const unassignedRows: GoodwillBillRow[] = [];
   const unmatchedJobCards: string[] = [];
@@ -630,7 +701,7 @@ export function buildGoodwillReport(params: {
       jobNo: agg.jobNo,
       customerName: jc?.customerName ?? '',
       model,
-      vehRegNo: jc?.vehRegNo || jc?.chassisNo || '',
+      vehRegNo: resolveDisplayRegOrChassis(jc?.vehRegNo, jc?.chassisNo),
       partsAmount,
       laborAmount,
       totalBillAmount,

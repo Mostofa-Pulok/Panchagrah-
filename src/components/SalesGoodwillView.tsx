@@ -275,8 +275,8 @@ export function SalesGoodwillView({
           Revenue Report Not Synced Yet
         </h2>
         <p className="text-sm text-slate-600 max-w-lg mx-auto">
-          To generate the 3 Sales GoodWill summary sheets (NON ACE Above 1109, NON ACE 407 TO 1109,
-          and ACE), connect your Google Sheet with the{' '}
+          To generate all 6 Sales GoodWill summary sheets (ACE, TATA Intra, 207 &amp; XENON, NON
+          ACE 407 TO 1109, NON ACE Above 1109, and BUS), connect your Google Sheet with the{' '}
           <strong className="font-medium text-slate-800">Revenue Report</strong> tab,{' '}
           <strong className="font-medium text-slate-800">All Open JobCard</strong> tab, and Column
           F group mapping in{' '}
@@ -451,7 +451,7 @@ export function SalesGoodwillView({
               className="inline-flex items-center gap-1.5 h-9 px-3.5 text-xs font-medium text-white bg-[#1e40af] rounded-lg hover:bg-[#1e3a8a] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" aria-hidden="true" />
-              {selectedGroup === 'ALL' ? 'Print All 3' : 'Print Report'}
+              {selectedGroup === 'ALL' ? 'Print All 6' : 'Print Report'}
             </button>
           </div>
         </div>
@@ -468,26 +468,37 @@ export function SalesGoodwillView({
                   : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
               }`}
             >
-              All 3 Sheets
+              All 6 Sheets
             </button>
             {GOODWILL_GROUPS.map((def) => {
               const count = report?.groups.find((g) => g.def.key === def.key)?.rows.length ?? 0;
               const active = selectedGroup === def.key;
+              const hasJobs = count > 0;
               return (
                 <button
                   key={def.key}
                   type="button"
                   onClick={() => setSelectedGroup(def.key)}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                  className={`px-3 py-1.5 text-xs rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                    hasJobs ? 'font-bold' : 'font-normal'
+                  } ${
                     active
                       ? 'bg-[#1e40af] text-white'
-                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                      : hasJobs
+                        ? 'bg-slate-100 text-slate-900 hover:bg-slate-200'
+                        : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
                   }`}
                 >
                   {def.shortLabel}{' '}
                   <span
                     className={`ml-1 font-mono tabular-nums ${
-                      active ? 'text-blue-100' : 'text-slate-500'
+                      hasJobs ? 'font-bold' : 'font-normal'
+                    } ${
+                      active
+                        ? 'text-blue-100'
+                        : hasJobs
+                          ? 'text-slate-900'
+                          : 'text-slate-400'
                     }`}
                   >
                     ({count})

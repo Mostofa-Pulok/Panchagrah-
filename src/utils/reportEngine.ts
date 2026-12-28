@@ -56,6 +56,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   currentStockTab: '',
   fleetCustomerTab: '',
   revenueReportTab: '',
+  setupMode: 'auto',
   workshopName: 'PTS Panchagrah',
   multiplyOilByPackSize: true,
   startDate: '2026-09-16',
@@ -653,7 +654,7 @@ export function parseOpenJobCardTab(rows: string[][], tabName: string): ParsedOp
       rawKm,
       km: rawKm ? parseNumber(rawKm) : 0,
       engineNo: engineNoIdx !== -1 ? (r[engineNoIdx] ?? '').trim() : '',
-      chassisNo: chassisNoIdx !== -1 ? (r[chassisNoIdx] ?? '').trim() : '',
+      chassisNo: (chassisNoIdx !== -1 ? (r[chassisNoIdx] ?? '') : (r[9] ?? '')).trim(),
       floorGroup: floorGroupIdx !== -1 ? (r[floorGroupIdx] ?? '').trim() : '',
       closeStatus: closeStatusIdx !== -1 ? (r[closeStatusIdx] ?? '').trim() : '',
       billStatus: billStatusIdx !== -1 ? (r[billStatusIdx] ?? '').trim() : '',
@@ -752,6 +753,15 @@ export function parseGoodwillGroup(raw: string | undefined): GoodwillGroupKey | 
     .replace(/\s+/g, ' ')
     .trim();
   if (!s) return null;
+  if (/\bbus\b/.test(s) || s.includes('bus')) {
+    return 'bus';
+  }
+  if (s.includes('intra')) {
+    return 'tata_intra';
+  }
+  if (s.includes('xenon') || /\b207\b/.test(s)) {
+    return 'xenon_207';
+  }
   if (s.includes('above') || />\s*1109/.test(s) || /1109\s*\+/.test(s) || s.includes('above1109')) {
     return 'non_ace_above_1109';
   }

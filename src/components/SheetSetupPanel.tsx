@@ -1,10 +1,13 @@
 import { useState, useEffect } from 'react';
-import { Loader2, RefreshCw, Unlink } from 'lucide-react';
+import { CheckCircle2, Loader2, RefreshCw, Sparkles, Unlink, AlertCircle } from 'lucide-react';
 import type {
   AppSettings,
+  AutoTabDetectionMap,
   ComputedReport,
   HeaderMatchStatus,
   SheetMetadata,
+  SheetSetupMode,
+  SheetTabRole,
 } from '../types';
 import { extractSpreadsheetId } from '../services/sheets';
 import { ENGINE_OIL_PACK_SIZE_MAP } from '../utils/reportEngine';
@@ -12,6 +15,7 @@ import { ENGINE_OIL_PACK_SIZE_MAP } from '../utils/reportEngine';
 interface SheetSetupPanelProps {
   settings: AppSettings;
   metadata: SheetMetadata | null;
+  autoDetectionMap?: AutoTabDetectionMap | null;
   issueHeaderStatus: HeaderMatchStatus | null;
   itemHeaderStatus: HeaderMatchStatus | null;
   openJobCardHeaderStatus: HeaderMatchStatus | null;
@@ -23,14 +27,30 @@ interface SheetSetupPanelProps {
   isLoading: boolean;
   error: string | null;
   onConnectSpreadsheet: (spreadsheetId: string, rawInput: string) => Promise<void>;
+  onAutoDetectAndSync: (spreadsheetId?: string, rawInput?: string) => Promise<void>;
   onUpdateTabsAndSync: (updates: Partial<AppSettings>) => Promise<void>;
   onDisconnectSheet: () => void;
   onUpdateWorkshopSettings: (updates: Partial<AppSettings>) => void;
 }
 
+const TAB_ROLE_META: Array<{
+  role: SheetTabRole;
+  label: string;
+  required?: boolean;
+}> = [
+  { role: 'issueReportTab', label: 'Issue Report', required: true },
+  { role: 'itemListTab', label: 'Item List', required: true },
+  { role: 'openJobCardTab', label: 'All Open JobCard' },
+  { role: 'aceMappingTab', label: 'ACE or Non ACE' },
+  { role: 'currentStockTab', label: 'Current Stock' },
+  { role: 'fleetCustomerTab', label: 'Fleet Customer' },
+  { role: 'revenueReportTab', label: 'Revenue Report' },
+];
+
 export function SheetSetupPanel({
   settings,
   metadata,
+  autoDetectionMap,
   issueHeaderStatus,
   itemHeaderStatus,
   openJobCardHeaderStatus,
@@ -42,10 +62,12 @@ export function SheetSetupPanel({
   isLoading,
   error,
   onConnectSpreadsheet,
+  onAutoDetectAndSync,
   onUpdateTabsAndSync,
   onDisconnectSheet,
   onUpdateWorkshopSettings,
 }: SheetSetupPanelProps) {
+  const setupMode: SheetSetupMode = settings.setupMode ?? 'auto';
   const [sheetInput, setSheetInput] = useState(settings.spreadsheetInput || settings.spreadsheetId);
   const [workshopName, setWorkshopName] = useState(settings.workshopName);
   const [issueTab, setIssueTab] = useState(settings.issueReportTab);
@@ -85,6 +107,7 @@ export function SheetSetupPanel({
   const handleApplyTabs = async () => {
     setLocalError(null);
     await onUpdateTabsAndSync({
+      setupMode: 'manual',
       issueReportTab: issueTab,
       itemListTab: itemTab,
       openJobCardTab,
@@ -94,6 +117,56 @@ export function SheetSetupPanel({
       revenueReportTab,
       workshopName: workshopName.trim() || 'PTS Panchagrah',
     });
+  };
+
+  const handleTriggerAutoDetect = async () => {
+    setLocalError(null);
+    const id = extractSpreadsheetId(sheetInput) || settings.spreadsheetId;
+    if (!id) {
+      setLocalError(
+        'Please enter a valid Google Sheets URL (e.g. https://docs.google.com/spreadsheets/d/...) or Spreadsheet ID.'
+      );
+      return;
+    }
+    await onAutoDetectAndSync(id, sheetInput.trim() || settings.spreadsheetInput || id);
+  };
+
+  const getTabValue = (role: SheetTabRole): string => {
+    switch (role) {
+      case 'issueReportTab':
+        return settings.issueReportTab;
+      case 'itemListTab':
+        return settings.itemListTab;
+      case 'openJobCardTab':
+        return settings.openJobCardTab;
+      case 'aceMappingTab':
+        return settings.aceMappingTab;
+      case 'currentStockTab':
+        return settings.currentStockTab;
+      case 'fleetCustomerTab':
+        return settings.fleetCustomerTab ?? '';
+      case 'revenueReportTab':
+        return settings.revenueReportTab ?? '';
+    }
+  };
+
+  const getRowCount = (role: SheetTabRole): number | null => {
+    switch (role) {
+      case 'issueReportTab':
+        return issueHeaderStatus?.rowCount ?? null;
+      case 'itemListTab':
+        return itemHeaderStatus?.rowCount ?? null;
+      case 'openJobCardTab':
+        return openJobCardHeaderStatus?.rowCount ?? null;
+      case 'aceMappingTab':
+        return aceMappingHeaderStatus?.rowCount ?? null;
+      case 'currentStockTab':
+        return currentStockHeaderStatus?.rowCount ?? null;
+      case 'revenueReportTab':
+        return revenueHeaderStatus?.rowCount ?? null;
+      default:
+        return null;
+    }
   };
 
   return (
@@ -167,13 +240,197 @@ export function SheetSetupPanel({
         )}
 
         {metadata && (
-          <div className="mt-6 pt-5 border-t border-slate-200 space-y-4">
-            <div className="text-xs text-slate-600">
-              Connected workbook:{' '}
-              <strong className="text-slate-900 font-semibold">{metadata.title}</strong>
-              <span className="mx-1.5" aria-hidden="true">·</span>
-              <span className="font-mono">{metadata.sheetNames.length} tabs detected</span>
+          <div className="mt-6 pt-5 border-t border-slate-200 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div className="text-xs text-slate-600">
+                Connected workbook:{' '}
+                <strong className="text-slate-900 font-semibold">{metadata.title}</strong>
+                <span className="mx-1.5" aria-hidden="true">·</span>
+                <span className="font-mono">{metadata.sheetNames.length} tabs detected</span>
+              </div>
+
+              <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-lg self-start sm:self-auto">
+                <button
+                  type="button"
+                  onClick={() => onUpdateWorkshopSettings({ setupMode: 'auto' })}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                    setupMode === 'auto'
+                      ? 'bg-white text-[#1e40af] shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                  Auto Setup
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onUpdateWorkshopSettings({ setupMode: 'manual' })}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                    setupMode === 'manual'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Manual Setup
+                </button>
+              </div>
             </div>
+
+            {setupMode === 'auto' ? (
+              <div className="space-y-4">
+                <div className="rounded-lg border border-blue-100 bg-blue-50/60 px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                  <div className="text-xs text-slate-700">
+                    <span className="font-semibold text-slate-900">Automatic Tab Detection</span>{' '}
+                    matches every tab by its name and column headers — even if a tab is renamed in
+                    Google Sheets. Switch to{' '}
+                    <button
+                      type="button"
+                      onClick={() => onUpdateWorkshopSettings({ setupMode: 'manual' })}
+                      className="font-medium text-[#1e40af] underline cursor-pointer"
+                    >
+                      Manual Setup
+                    </button>{' '}
+                    any time you want to override a tab.
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleTriggerAutoDetect}
+                    disabled={isLoading}
+                    className="inline-flex items-center justify-center gap-1.5 h-9 px-3.5 text-xs font-medium text-white bg-[#1e40af] rounded-lg hover:bg-[#1e3a8a] disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {isLoading ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                    )}
+                    Auto-Detect &amp; Sync
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {TAB_ROLE_META.map(({ role, label, required }) => {
+                    const tabName = getTabValue(role);
+                    const info = autoDetectionMap?.[role];
+                    const rowCount = getRowCount(role);
+                    const found = Boolean(tabName);
+                    const methodLabel =
+                      info?.method === 'headers'
+                        ? info.reason || 'Matched by headers'
+                        : info?.method === 'name'
+                          ? 'Matched by tab name'
+                          : info?.method === 'manual'
+                            ? 'Manual selection'
+                            : info?.method === 'fallback'
+                              ? 'Fallback tab'
+                              : found
+                                ? 'Auto-mapped'
+                                : 'Not found in sheet';
+
+                    return (
+                      <div
+                        key={role}
+                        className={`rounded-lg border px-3.5 py-2.5 text-xs ${
+                          found
+                            ? 'border-slate-200 bg-slate-50/70'
+                            : 'border-dashed border-slate-200 bg-white'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-slate-900">
+                            {label}
+                            {required ? (
+                              <span className="ml-1 text-[10px] font-medium text-slate-400">
+                                *
+                              </span>
+                            ) : null}
+                          </span>
+                          {found ? (
+                            <CheckCircle2
+                              className="w-3.5 h-3.5 text-emerald-600 shrink-0"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <AlertCircle
+                              className="w-3.5 h-3.5 text-slate-300 shrink-0"
+                              aria-hidden="true"
+                            />
+                          )}
+                        </div>
+                        <div
+                          className={`mt-1 font-mono truncate ${
+                            found ? 'text-slate-800 font-medium' : 'text-slate-400 italic'
+                          }`}
+                          title={tabName || 'Not detected'}
+                        >
+                          {tabName || 'None detected'}
+                        </div>
+                        <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                          <span className="truncate">{methodLabel}</span>
+                          {rowCount !== null && (
+                            <span className="font-mono tabular-nums shrink-0">
+                              {rowCount} rows
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  <div className="rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
+                    <label
+                      htmlFor="workshop-name-input-auto"
+                      className="block text-xs font-semibold text-slate-900 mb-1.5"
+                    >
+                      Workshop Name (Report Header)
+                    </label>
+                    <input
+                      id="workshop-name-input-auto"
+                      type="text"
+                      value={workshopName}
+                      onChange={(e) => {
+                        setWorkshopName(e.target.value);
+                        onUpdateWorkshopSettings({ workshopName: e.target.value });
+                      }}
+                      placeholder="PTS Panchagrah"
+                      className="w-full h-8 px-2.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#1e40af]"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-1">
+                  <div className="flex flex-col gap-1">
+                    <span className="text-xs font-medium text-slate-700">
+                      Engine Oil Qty Calculation
+                    </span>
+                    <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-lg self-start">
+                      <button
+                        type="button"
+                        onClick={() => onUpdateWorkshopSettings({ multiplyOilByPackSize: true })}
+                        className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                          settings.multiplyOilByPackSize
+                            ? 'bg-white text-slate-900 shadow-sm'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Qty × Pack Size (Ltr)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateWorkshopSettings({ multiplyOilByPackSize: false })}
+                        className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                          !settings.multiplyOilByPackSize
+                            ? 'bg-white text-slate-900 shadow-sm'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Direct Qty (Already Ltr)
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               <div>
@@ -378,16 +635,29 @@ export function SheetSetupPanel({
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={handleApplyTabs}
-                disabled={isLoading}
-                className="inline-flex items-center justify-center gap-2 h-10 px-4 text-xs sm:text-sm font-medium text-slate-900 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer self-start sm:self-end"
-              >
-                <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
-                Apply Tabs &amp; Refresh
-              </button>
+              <div className="flex flex-wrap items-center gap-2 self-start sm:self-end">
+                <button
+                  type="button"
+                  onClick={handleTriggerAutoDetect}
+                  disabled={isLoading}
+                  className="inline-flex items-center justify-center gap-1.5 h-10 px-3.5 text-xs font-medium text-[#1e40af] bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 disabled:opacity-60 transition-colors cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                  Auto-Detect Tabs
+                </button>
+                <button
+                  type="button"
+                  onClick={handleApplyTabs}
+                  disabled={isLoading}
+                  className="inline-flex items-center justify-center gap-2 h-10 px-4 text-xs sm:text-sm font-medium text-slate-900 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
+                >
+                  <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
+                  Apply Tabs &amp; Refresh
+                </button>
+              </div>
             </div>
+            </>
+            )}
           </div>
         )}
       </section>

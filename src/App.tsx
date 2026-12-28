@@ -49,7 +49,7 @@ import {
   subscribeCurrentUserStatus,
 } from './services/userStore';
 import {
-  detectDefaultTabs,
+  autoDetectTabsWithHeaders,
   fetchSheetValues,
   fetchSpreadsheetMetadata,
   SheetsApiError,
@@ -57,6 +57,7 @@ import {
 import type {
   AceCategory,
   AppSettings,
+  AutoTabDetectionMap,
   CanonicalItemName,
   DeclarationNotes,
   ServiceBucket,
@@ -197,6 +198,7 @@ export default function App() {
 
   // Active dataset (from published Firestore snapshot OR live admin Google Sheet sync)
   const [metadata, setMetadata] = useState<SheetMetadata | null>(null);
+  const [autoDetectionMap, setAutoDetectionMap] = useState<AutoTabDetectionMap | null>(null);
   const [parsedIssues, setParsedIssues] = useState<ParsedIssueReport | null>(null);
   const [parsedItems, setParsedItems] = useState<ParsedItemList | null>(null);
   const [parsedOpenJobCards, setParsedOpenJobCards] = useState<ParsedOpenJobCards | null>(null);
@@ -565,7 +567,9 @@ export default function App() {
       options?: {
         silentPermissionError?: boolean;
         persistAsDefaultForAdmin?: boolean;
+        preferredFleetCustomerTab?: string | null;
         preferredRevenueReportTab?: string | null;
+        forceAutoDetect?: boolean;
       }
     ) => {
       if (!spreadsheetId) return;
@@ -577,51 +581,81 @@ export default function App() {
         const meta = await fetchSpreadsheetMetadata(spreadsheetId, accessToken);
         setMetadata(meta);
 
-        const detected = detectDefaultTabs(meta.sheetNames);
-        const issueTab =
-          preferredIssueTab && meta.sheetNames.includes(preferredIssueTab)
-            ? preferredIssueTab
-            : detected.issueReportTab;
-        const itemTab =
-          preferredItemTab && meta.sheetNames.includes(preferredItemTab)
-            ? preferredItemTab
-            : detected.itemListTab;
+        const autoResult = await autoDetectTabsWithHeaders(
+          spreadsheetId,
+          meta.sheetNames,
+          accessToken
+        );
+        const detected = autoResult.tabs;
+        const forceAuto = Boolean(options?.forceAutoDetect);
+        const nextDetails: AutoTabDetectionMap = { ...autoResult.details };
 
-        const openJobCardTab =
-          preferredOpenJobCardTab === ''
-            ? ''
-            : preferredOpenJobCardTab && meta.sheetNames.includes(preferredOpenJobCardTab)
-            ? preferredOpenJobCardTab
-            : detected.openJobCardTab;
+        const resolveTab = (
+          role: keyof AutoTabDetectionMap,
+          preferred: string | null | undefined,
+          fallback: string
+        ): string => {
+          if (forceAuto) {
+            return fallback;
+          }
+          if (preferred === '') {
+            nextDetails[role] = {
+              tabName: '',
+              method: 'manual',
+              reason: 'Disabled manually',
+            };
+            return '';
+          }
+          if (preferred && meta.sheetNames.includes(preferred)) {
+            if (preferred !== fallback) {
+              nextDetails[role] = {
+                tabName: preferred,
+                method: 'manual',
+                reason: 'Manual selection',
+              };
+            }
+            return preferred;
+          }
+          return fallback;
+        };
 
-        const aceMappingTab =
-          preferredAceMappingTab === ''
-            ? ''
-            : preferredAceMappingTab && meta.sheetNames.includes(preferredAceMappingTab)
-            ? preferredAceMappingTab
-            : detected.aceMappingTab;
+        const issueTab = resolveTab(
+          'issueReportTab',
+          preferredIssueTab,
+          detected.issueReportTab
+        );
+        const itemTab = resolveTab(
+          'itemListTab',
+          preferredItemTab,
+          detected.itemListTab
+        );
+        const openJobCardTab = resolveTab(
+          'openJobCardTab',
+          preferredOpenJobCardTab,
+          detected.openJobCardTab
+        );
+        const aceMappingTab = resolveTab(
+          'aceMappingTab',
+          preferredAceMappingTab,
+          detected.aceMappingTab
+        );
+        const currentStockTab = resolveTab(
+          'currentStockTab',
+          preferredCurrentStockTab,
+          detected.currentStockTab
+        );
+        const fleetCustomerTab = resolveTab(
+          'fleetCustomerTab',
+          options?.preferredFleetCustomerTab ?? settings.fleetCustomerTab,
+          detected.fleetCustomerTab
+        );
+        const revenueReportTab = resolveTab(
+          'revenueReportTab',
+          options?.preferredRevenueReportTab ?? settings.revenueReportTab,
+          detected.revenueReportTab
+        );
 
-        const currentStockTab =
-          preferredCurrentStockTab === ''
-            ? ''
-            : preferredCurrentStockTab && meta.sheetNames.includes(preferredCurrentStockTab)
-            ? preferredCurrentStockTab
-            : detected.currentStockTab;
-
-        const fleetCustomerTab =
-          settings.fleetCustomerTab && meta.sheetNames.includes(settings.fleetCustomerTab)
-            ? settings.fleetCustomerTab
-            : detected.fleetCustomerTab;
-
-        const revenueReportTab =
-          options?.preferredRevenueReportTab === ''
-            ? ''
-            : options?.preferredRevenueReportTab &&
-              meta.sheetNames.includes(options.preferredRevenueReportTab)
-            ? options.preferredRevenueReportTab
-            : settings.revenueReportTab && meta.sheetNames.includes(settings.revenueReportTab)
-            ? settings.revenueReportTab
-            : detected.revenueReportTab;
+        setAutoDetectionMap(nextDetails);
 
         if (!issueTab || !itemTab) {
           throw new Error('Could not find worksheet tabs inside this Google Sheet.');
@@ -709,6 +743,7 @@ export default function App() {
           currentStockTab,
           fleetCustomerTab,
           revenueReportTab,
+          setupMode: forceAuto ? 'auto' : prev.setupMode ?? 'auto',
         }));
 
         if (options?.persistAsDefaultForAdmin) {
@@ -1026,13 +1061,39 @@ export default function App() {
       undefined,
       undefined,
       undefined,
-      { persistAsDefaultForAdmin: isAdmin }
+      { persistAsDefaultForAdmin: isAdmin, forceAutoDetect: true }
     );
     setActiveTab('dashboard');
   };
 
+  const handleAutoDetectAndSync = async (spreadsheetId?: string, rawInput?: string) => {
+    const targetId = spreadsheetId || settings.spreadsheetId;
+    if (!targetId) return;
+    let activeToken = token;
+    if (!activeToken) {
+      activeToken = await handleGoogleLogin();
+      if (!activeToken) return;
+    }
+    setSettings((prev) => ({ ...prev, setupMode: 'auto' }));
+    await fetchSheetData(
+      activeToken,
+      targetId,
+      undefined,
+      undefined,
+      rawInput || settings.spreadsheetInput || targetId,
+      undefined,
+      undefined,
+      undefined,
+      { persistAsDefaultForAdmin: isAdmin, forceAutoDetect: true }
+    );
+  };
+
   const handleUpdateTabsAndSync = async (updates: Partial<AppSettings>) => {
-    const nextSettings = { ...settings, ...updates };
+    const nextSettings: AppSettings = {
+      ...settings,
+      ...updates,
+      setupMode: updates.setupMode ?? 'manual',
+    };
     setSettings(nextSettings);
     if (!nextSettings.spreadsheetId) return;
     let activeToken = token;
@@ -1051,6 +1112,7 @@ export default function App() {
       nextSettings.currentStockTab,
       {
         persistAsDefaultForAdmin: isAdmin,
+        preferredFleetCustomerTab: nextSettings.fleetCustomerTab,
         preferredRevenueReportTab: nextSettings.revenueReportTab,
       }
     );
@@ -1976,6 +2038,7 @@ export default function App() {
           <SheetSetupPanel
             settings={settings}
             metadata={metadata}
+            autoDetectionMap={autoDetectionMap}
             issueHeaderStatus={parsedIssues?.headerStatus ?? null}
             itemHeaderStatus={parsedItems?.headerStatus ?? null}
             openJobCardHeaderStatus={parsedOpenJobCards?.headerStatus ?? null}
@@ -1994,6 +2057,7 @@ export default function App() {
             isLoading={isLoadingSheet}
             error={sheetError}
             onConnectSpreadsheet={handleConnectSpreadsheet}
+            onAutoDetectAndSync={handleAutoDetectAndSync}
             onUpdateTabsAndSync={handleUpdateTabsAndSync}
             onDisconnectSheet={handleDisconnectSheet}
             onUpdateWorkshopSettings={(updates) =>
